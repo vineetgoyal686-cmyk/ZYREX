@@ -4,7 +4,7 @@ import {
   Plus, Search, Pencil, Trash2, X, Paperclip, Clock, UploadCloud, Download, FileSpreadsheet,
   ChevronDown, UserPlus, Loader2, Receipt, Users, ArrowLeftRight, Eye, FilePlus2, Package,
   User, Tag, CreditCard, Store, Check, ArrowLeft, ArrowDownLeft, ArrowUpRight, Wallet, Briefcase, MapPin, CalendarDays, FileText, Printer, ListOrdered,
-  ListChecks,
+  ListChecks, SlidersHorizontal, Milk,
 } from "lucide-react";
 import api from "../../utils/api";
 import { useModulePermissions } from "../../hooks/useModulePermissions";
@@ -13,6 +13,7 @@ import LogPanel from "../../components/LogPanel";
 import Pagination from "./Pagination";
 import VoucherModal, { BlankVoucherModal, PrintVouchersModal, VoucherNumberingPanel, BulkVoucherModal } from "./PettyCashVoucher";
 import { PrintBillsPanel } from "./PettyCashBills";
+import DailySheet from "./PettyCashDaily";
 import { logAudit } from "../../utils/auditLog";
 import {
   CATEGORIES, ENTRY_TYPES, PROOF_TYPES, PAYMENT_MODES, GRID_TABLE, DOC_SECTIONS, docSectionsFor, docCount, labelOf, taxLabel, fmtAmount, fmtDate, todayStr, apiError,
@@ -313,6 +314,7 @@ const STAFF_TABS = [
   { id: "movement", label: "Received & Given", icon: ArrowLeftRight },
   { id: "people",   label: "Person-wise",      icon: Users },
   { id: "items",    label: "Item-wise",        icon: Package },
+  { id: "milk",     label: "Milk",             icon: Milk },
 ];
 
 // Which entry types each list tab shows.
@@ -538,6 +540,8 @@ export default function PettyCashStaff({ scope }) {
     const tabTypes = subTab === "items" ? ["expense"] : TAB_TYPES[subTab];
     return entries.filter(e => {
       if (tabTypes && !tabTypes.includes(e.entryType)) return false;
+      // daily Milk deliveries live in the Milk tab, not one row a day here
+      if (subTab === "entries" && e.dailyItem) return false;
       if (typeFilter && e.entryType !== typeFilter) return false;
       if (personFilter && e.personId !== personFilter && e.fromPersonId !== personFilter) return false;
       if (vendorFilter && String(e.vendorName || "").trim().toLowerCase() !== vendorFilter.toLowerCase()) return false;
@@ -606,6 +610,21 @@ export default function PettyCashStaff({ scope }) {
   // Expenses can be ticked (checkbox in the Date cell) to change Paid By on
   // many at once — only after "Select" is pressed, so the table stays clean.
   const [selectMode, setSelectMode] = useState(false);
+
+  // Filters sit behind one button; its badge counts the ones in use on this tab.
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeFilterCount = [
+    subTab === "movement" && typeFilter,
+    subTab === "entries" && vendorFilter,
+    subTab === "entries" && billFilter,
+    subTab === "items" && itemFilter,
+    personFilter,
+    dateRange !== "all",
+  ].filter(Boolean).length;
+  const clearFilters = () => {
+    setTypeFilter(""); setVendorFilter(""); setBillFilter(""); setItemFilter(""); setPersonFilter("");
+    setDateRange("all"); setCustomFrom(""); setCustomTo(""); setPage(1);
+  };
   const selectable = subTab === "entries" && canEdit && selectMode;
   const COL_W = {
     Date: selectable ? 150 : 120, Vendor: vendorColW, Expense: 280, Amount: 120, "Paid By": 160, "Bill Type": 130, Payment: 120,
@@ -1256,6 +1275,12 @@ export default function PettyCashStaff({ scope }) {
         </div>
       </div>
 
+      {/* Milk — daily deliveries as a month sheet, one bill per vendor */}
+      {subTab === "milk" && (
+        <DailySheet item="Milk" unit="ltr" scope={scope} entries={entries} people={people}
+          canAdd={canAdd} canEdit={canEdit} canDelete={canDelete} onChanged={fetchEntries} showToast={showToast} />
+      )}
+
       {/* Person-wise */}
       {subTab === "people" && (
       <div className="relative z-0 bg-white rounded-xl border border-slate-200 overflow-hidden md:flex-1 md:min-h-0 md:flex md:flex-col">
@@ -1315,12 +1340,6 @@ export default function PettyCashStaff({ scope }) {
             className="w-full h-9 pl-9 pr-3 border border-slate-200 bg-white rounded-lg text-sm outline-none focus:border-slate-400" />
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {subTab === "movement" && (
-            <FilterSelect value={typeFilter} onChange={e => { setTypeFilter(e.target.value); setPage(1); }}>
-              <option value="">All types</option>
-              {ENTRY_TYPES.filter(t => t.value !== "expense").map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-            </FilterSelect>
-          )}
           {subTab === "entries" && canEdit && (
             <button type="button" onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
               title={selectMode ? "Stop selecting" : "Tick expenses to change Paid By on many at once"}
@@ -1328,6 +1347,28 @@ export default function PettyCashStaff({ scope }) {
                 ${selectMode ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-700 hover:border-slate-400"}`}>
               <ListChecks size={15} /> {selectMode ? "Done" : "Select"}
             </button>
+          )}
+          <button type="button" onClick={() => setFiltersOpen(o => !o)} title={filtersOpen ? "Hide filters" : "Show filters"}
+            className={`h-9 px-3 flex items-center gap-1.5 rounded-lg border text-sm font-medium
+              ${filtersOpen ? "border-slate-400 bg-slate-100 text-slate-900" : "border-slate-200 bg-white text-slate-700 hover:border-slate-400"}`}>
+            <SlidersHorizontal size={15} /> Filters
+            {activeFilterCount > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-slate-900 text-white text-[11px] font-bold flex items-center justify-center">{activeFilterCount}</span>
+            )}
+            <ChevronDown size={14} className={`text-slate-400 transition-transform ${filtersOpen ? "rotate-180" : ""}`} />
+          </button>
+        </div>
+      </div>
+      )}
+
+      {/* The filters themselves, shown only after Filters is pressed */}
+      {(TAB_TYPES[subTab] || subTab === "items") && filtersOpen && (
+      <div className="relative z-20 shrink-0 flex flex-wrap items-center justify-end gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+          {subTab === "movement" && (
+            <FilterSelect value={typeFilter} onChange={e => { setTypeFilter(e.target.value); setPage(1); }}>
+              <option value="">All types</option>
+              {ENTRY_TYPES.filter(t => t.value !== "expense").map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </FilterSelect>
           )}
           {subTab === "entries" && (
             <ListFilter value={vendorFilter} options={scopeVendors} noun="vendor" icon={Store} onChange={v => { setVendorFilter(v); setPage(1); }} />
@@ -1347,7 +1388,9 @@ export default function PettyCashStaff({ scope }) {
           </FilterSelect>
           <DateRangeFilter dateRange={dateRange} setDateRange={v => { setDateRange(v); setPage(1); }}
             customFrom={customFrom} setCustomFrom={setCustomFrom} customTo={customTo} setCustomTo={v => { setCustomTo(v); setPage(1); }} />
-        </div>
+          {activeFilterCount > 0 && (
+            <button type="button" onClick={clearFilters} className="h-9 px-3 rounded-lg text-sm font-medium text-rose-600 hover:bg-rose-50">Clear all</button>
+          )}
       </div>
       )}
 

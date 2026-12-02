@@ -71,6 +71,8 @@ const mapEntry = async (r, peopleById) => ({
   items:         Array.isArray(r.items) ? r.items : [],
   charges:       Array.isArray(r.charges) ? r.charges : [],
   voucherNo:     r.voucher_data?.voucherNo || "",
+  // set on a day's delivery entered in a daily-supply tab (Milk)
+  dailyItem:     r.daily_item || "",
   documents:     await signDocs(r),
   createdAt:     r.created_at,
   createdByName: r.created_by_name || "",
@@ -1017,6 +1019,101 @@ router.put("/entries/:id", requirePerm("petty_cash_staff", "can_edit"), upload.a
     res.json({ entry: await mapEntry(updated, await loadPeopleMap()) });
   } catch (err) {
     console.error("Petty cash update error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* PUT /api/petty-cash/daily — the Milk tab's month sheet, saved in one go.
+   { companyId, projectId, item, vendorName, unit, paymentMode, createdByName,
+     days: [{ date, qty, rate, personId }] }
+   Each day with a quantity becomes (or updates) one expense row for that
+   item + vendor + project / office + date, so the payer's balance moves the
+   same day; a day sent with no quantity removes its row. */
+const DAILY_ITEMS = ["Milk"];
+router.put("/daily", requirePerm("petty_cash_staff", "can_add"), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const item = DAILY_ITEMS.find(i => i === b.item);
+    const vendorName = String(b.vendorName || "").trim();
+    const unit = String(b.unit || "ltr").trim() || "ltr";
+    const days = Array.isArray(b.days) ? b.days : [];
+    if (!item) return res.status(400).json({ error: "Invalid item" });
+    if (!vendorName) return res.status(400).json({ error: "Vendor is required" });
+    if (!days.length) return res.status(400).json({ error: "Nothing to save" });
+    if (days.length > 62) return res.status(400).json({ error: "Too many days at once" });
+    if (new Set(days.map(d => d.date)).size !== days.length) return res.status(400).json({ error: "A date is repeated" });
+
+    let scope;
+    const built = [];
+    try {
+      scope = await loadProject(b.companyId, b.projectId, req);
+      for (const d of days) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date || ""))) throw new Error("Invalid date");
+        const qty = round2(d.qty);
+        if (!(qty > 0)) { built.push({ date: d.date, row: null }); continue; }
+        const rate = round2(d.rate);
+        if (!(rate > 0)) throw new Error(`${d.date}: rate is required`);
+        const amount = round2(qty * rate);
+        const row = applyScope(buildRow({
+          entryType: "expense", entryDate: d.date, amount, personId: d.personId,
+          particular: item, vendorName, category: "Kitchen & Grocery", proofType: "local_bill",
+          paymentMode: PAYMENT_MODES.includes(b.paymentMode) ? b.paymentMode : "cash",
+          items: [{ name: item, qty, unit, rate, amount }],
+        }), scope);
+        built.push({ date: d.date, row: { ...row, daily_item: item } });
+      }
+    } catch (e) { return res.status(400).json({ error: e.message }); }
+
+    const peopleById = await loadPeopleMap();
+    if (built.some(x => x.row && !peopleById[x.row.person_id])) return res.status(400).json({ error: "Paid By person not found" });
+
+    const scopeCol = scope.kind === "project" ? "project_id" : "branch_id";
+    const { data: existing, error: exErr } = await supabase.from("petty_cash_entries")
+      .select("id, entry_date, vendor_name")
+      .eq("daily_item", item).eq(scopeCol, scope.id).is("deleted_at", null)
+      .in("entry_date", built.map(x => x.date));
+    if (exErr) throw exErr;
+    const byDate = {};
+    (existing || []).filter(r => r.vendor_name.trim().toLowerCase() === vendorName.toLowerCase())
+      .forEach(r => { (byDate[r.entry_date] ||= []).push(r.id); });
+
+    const uid = userIdFrom(req);
+    const willEdit = built.some(x => x.row && byDate[x.date]);
+    const willDelete = built.some(x => !x.row && byDate[x.date]);
+    if (willEdit && !(await hasPerm(uid, "petty_cash_staff", "can_edit"))) return res.status(403).json({ error: "You can't change saved days" });
+    if (willDelete && !(await hasPerm(uid, "petty_cash_staff", "can_delete"))) return res.status(403).json({ error: "You can't remove saved days" });
+
+    const now = new Date().toISOString();
+    const inserts = [];
+    let updated = 0, removed = 0;
+    for (const { date, row } of built) {
+      const ids = byDate[date] || [];
+      if (!row) {
+        if (!ids.length) continue;
+        const { error } = await supabase.from("petty_cash_entries")
+          .update({ deleted_at: now, deleted_by_id: req._authUserId || null, deleted_by_name: b.createdByName || "" }).in("id", ids);
+        if (error) throw error;
+        removed += ids.length;
+      } else if (ids.length) {
+        const [keepId, ...extra] = ids;
+        const { error } = await supabase.from("petty_cash_entries").update({ ...row, updated_at: now }).eq("id", keepId);
+        if (error) throw error;
+        if (extra.length) {
+          const { error: dErr } = await supabase.from("petty_cash_entries").update({ deleted_at: now }).in("id", extra);
+          if (dErr) throw dErr;
+        }
+        updated++;
+      } else {
+        inserts.push({ ...row, created_by_id: req._authUserId || null, created_by_name: b.createdByName || "" });
+      }
+    }
+    if (inserts.length) {
+      const { error } = await supabase.from("petty_cash_entries").insert(inserts);
+      if (error) throw error;
+    }
+    res.json({ added: inserts.length, updated, removed });
+  } catch (err) {
+    console.error("Petty cash daily save error:", err.message);
     res.status(500).json({ error: err.message });
   }
 });

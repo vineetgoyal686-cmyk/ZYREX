@@ -10,7 +10,7 @@ import BrandLoader from "../../components/BrandLoader";
 // PDF and printed from there.
 // Voucher header: the entity's name, and the project's address when it has
 // one (the site where the money was spent), else the entity's address.
-const voucherHeader = (company, project) => {
+export const voucherHeader = (company, project) => {
   const projectAddr = [project?.address, [project?.city, project?.state].filter(Boolean).join(", ")].filter(Boolean).join(", ");
   const companyAddr = [company?.address, [company?.state, company?.pincode].filter(Boolean).join("-")].filter(Boolean).join(", ");
   return { name: String(company?.name || "").toUpperCase(), address: projectAddr || companyAddr };
@@ -52,7 +52,7 @@ const integerWords = (n) => {
   if (n) parts.push(threeDigits(n));
   return parts.join(" ");
 };
-const amountInWords =(amount) => {
+export const amountInWords = (amount) => {
   const total = Math.round((Number(amount) || 0) * 100);
   const rupees = Math.floor(total / 100), paise = total % 100;
   return paise ? `${integerWords(rupees)} and ${twoDigits(paise)} Paise` : integerWords(rupees);
