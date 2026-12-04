@@ -339,73 +339,136 @@ export default function DailySheet({ item = "Milk", unit = "ltr", scope, entries
 }
 
 // ── Monthly bill (A4 portrait) ───────────────────────────────────────────
+// Looks like a vendor's bill: entity header, bill details, Bill From / Bill
+// To boxes, only the days milk came, a totals box and amount in words.
 function buildMonthlyBill({ header, item, unit, vendor, month, placeName, rows }) {
   const doc = new jsPDF({ unit: "mm", format: "a4" }); // 210 × 297
-  const L = 15, R = 195, W = R - L;
-  let y = 16;
-
-  doc.setFont("helvetica", "bold"); doc.setFontSize(14);
-  doc.text(header.name, 105, y, { align: "center" }); y += 5;
-  if (header.address) {
-    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
-    doc.splitTextToSize(header.address, W).forEach(line => { doc.text(line, 105, y, { align: "center" }); y += 4; });
-  }
-  y += 2;
-  doc.setDrawColor(60); doc.setLineWidth(0.4); doc.line(L, y, R, y); y += 7;
-  doc.setFont("helvetica", "bold"); doc.setFontSize(12);
-  doc.text(`${item.toUpperCase()} BILL - ${monthLabel(month).toUpperCase()}`, 105, y, { align: "center" }); y += 8;
-
+  const L = 14, R = 196, W = R - L, MID = 105;
+  const dark = [30, 41, 59], soft = [241, 245, 249], line = [148, 163, 184];
+  const delivered = rows.filter(r => Number(r.qty) > 0).map(r => {
+    const qty = round2(r.qty), rate = round2(r.rate);
+    return { ...r, qty, rate, amount: round2(r.amount ?? qty * rate) };
+  });
+  const tQty = round2(delivered.reduce((s, r) => s + r.qty, 0));
+  const tAmt = round2(delivered.reduce((s, r) => s + r.amount, 0));
+  const rates = [...new Set(delivered.map(r => r.rate))];
+  const [yy, mm] = month.split("-");
+  const initials = vendor.split(/\s+/).map(w => w[0] || "").join("").toUpperCase().slice(0, 4);
+  const billNo = `${item.toUpperCase()}/${yy}-${mm}/${initials}`;
   const first = rows[0].date, last = rows[rows.length - 1].date;
-  doc.setFontSize(9.5);
-  const kv = (label, value, x, yy) => {
-    doc.setFont("helvetica", "bold"); doc.text(label, x, yy);
-    doc.setFont("helvetica", "normal"); doc.text(String(value || "-"), x + doc.getTextWidth(label) + 2, yy);
-  };
-  kv("Vendor:", vendor, L, y); kv("Period:", `${dayDate(first)} to ${dayDate(last)}`, 120, y); y += 5.5;
-  kv("Site / Office:", placeName, L, y); kv("Bill Date:", dayDate(todayStr()), 120, y); y += 6;
 
-  // Table
+  const setText = (size, style = "normal", color = [15, 23, 42]) => { doc.setFont("helvetica", style); doc.setFontSize(size); doc.setTextColor(...color); };
+  // label in bold, value right after it (width measured in the bold font)
+  const kv = (label, value, x, yy2) => {
+    setText(9, "bold"); doc.text(label, x, yy2);
+    const w = doc.getTextWidth(label) + 2;
+    setText(9, "normal"); doc.text(String(value || "-"), x + w, yy2);
+  };
+
+  // Page border
+  doc.setDrawColor(...line); doc.setLineWidth(0.3); doc.rect(8, 8, 194, 281);
+
+  // Entity header
+  let y = 20;
+  setText(15, "bold", dark); doc.text(header.name, MID, y, { align: "center" }); y += 5.5;
+  if (header.address) {
+    setText(8.5, "normal", [71, 85, 105]);
+    doc.splitTextToSize(header.address, W - 20).forEach(t => { doc.text(t, MID, y, { align: "center" }); y += 4; });
+  }
+  y += 3;
+
+  // Title band
+  doc.setFillColor(...dark); doc.rect(L, y, W, 9, "F");
+  setText(11.5, "bold", [255, 255, 255]);
+  doc.text(`${item.toUpperCase()} BILL`, MID, y + 6.2, { align: "center" });
+  y += 15;
+
+  // Bill details row
+  kv("Bill No:", billNo, L, y);
+  kv("Bill Month:", monthLabel(month), 78, y);
+  kv("Bill Date:", dayDate(todayStr()), 145, y);
+  y += 5.5;
+  kv("Period:", `${dayDate(first)} to ${dayDate(last)}`, L, y);
+  y += 5;
+
+  // Bill From / Bill To boxes
+  const boxW = (W - 6) / 2, boxH = 22;
+  [[L, "BILL FROM (VENDOR)", [vendor], ], [L + boxW + 6, "BILL TO", [header.name, placeName].filter(Boolean)]].forEach(([x, title, lines]) => {
+    doc.setDrawColor(...line); doc.setFillColor(...soft);
+    doc.rect(x, y, boxW, 6.5, "FD"); doc.rect(x, y + 6.5, boxW, boxH - 6.5);
+    setText(8, "bold", [71, 85, 105]); doc.text(title, x + 3, y + 4.5);
+    let ly = y + 12;
+    lines.forEach((t, i) => {
+      setText(i ? 9 : 10.5, i ? "normal" : "bold");
+      doc.splitTextToSize(t, boxW - 6).slice(0, 2).forEach(part => { doc.text(part, x + 3, ly); ly += 4.6; });
+    });
+  });
+  y += boxH + 7;
+
+  // Items table — only the days milk came
   const cols = [
     { label: "S.No", w: 14, align: "center" },
-    { label: "Date", w: 30, align: "left" },
-    { label: "Day", w: 20, align: "left" },
-    { label: `Qty (${unit})`, w: 36, align: "right" },
-    { label: "Rate (Rs.)", w: 36, align: "right" },
-    { label: "Amount (Rs.)", w: W - 136, align: "right" },
+    { label: "Date", w: 34, align: "left" },
+    { label: "Day", w: 24, align: "left" },
+    { label: "Particular", w: 36, align: "left" },
+    { label: `Qty (${unit})`, w: 24, align: "right" },
+    { label: "Rate (Rs.)", w: 24, align: "right" },
   ];
-  const rowH = 5.6;
+  cols.push({ label: "Amount (Rs.)", w: W - cols.reduce((s, c) => s + c.w, 0), align: "right" });
+  const rowH = 6.2;
   const drawRow = (vals, opts = {}) => {
+    if (opts.fill) { doc.setFillColor(...opts.fill); doc.rect(L, y, W, rowH, "F"); }
+    setText(8.8, opts.bold ? "bold" : "normal", opts.color || [15, 23, 42]);
+    doc.setDrawColor(...line); doc.setLineWidth(0.2);
     let x = L;
-    if (opts.fill) { doc.setFillColor(240, 240, 240); doc.rect(L, y, W, rowH, "F"); }
-    doc.setFont("helvetica", opts.bold ? "bold" : "normal");
     cols.forEach((c, i) => {
       doc.rect(x, y, c.w, rowH);
-      const tx = c.align === "right" ? x + c.w - 2 : c.align === "center" ? x + c.w / 2 : x + 2;
-      if (vals[i] !== undefined && vals[i] !== "") doc.text(String(vals[i]), tx, y + 3.9, { align: c.align });
+      const tx = c.align === "right" ? x + c.w - 2.5 : c.align === "center" ? x + c.w / 2 : x + 2.5;
+      if (vals[i] !== undefined && vals[i] !== "") doc.text(String(vals[i]), tx, y + 4.2, { align: c.align });
       x += c.w;
     });
     y += rowH;
   };
-  doc.setLineWidth(0.2); doc.setDrawColor(120); doc.setFontSize(8.5);
-  drawRow(cols.map(c => c.label), { bold: true, fill: true });
-  let tQty = 0, tAmt = 0;
-  rows.forEach((r, i) => {
-    const q = Number(r.qty) || 0;
-    const amt = q > 0 ? round2(r.amount ?? q * Number(r.rate)) : 0;
-    tQty += q; tAmt += amt;
-    drawRow([i + 1, dayDate(r.date), weekday(r.date), q > 0 ? round2(q) : "-", q > 0 ? fmtAmount(r.rate) : "-", q > 0 ? fmtAmount(amt) : "-"]);
+  const head = () => drawRow(cols.map(c => c.label), { bold: true, fill: dark, color: [255, 255, 255] });
+  head();
+  delivered.forEach((r, i) => {
+    if (y > 250) { doc.addPage(); doc.setDrawColor(...line); doc.rect(8, 8, 194, 281); y = 16; head(); }
+    drawRow([i + 1, dayDate(r.date), weekday(r.date), item, r.qty, fmtAmount(r.rate), fmtAmount(r.amount)],
+      { fill: i % 2 ? [248, 250, 252] : null });
   });
-  tAmt = round2(tAmt);
-  drawRow(["", "Total", "", round2(tQty), "", fmtAmount(tAmt)], { bold: true, fill: true });
-
+  drawRow(["", "", "", "Total", tQty, "", fmtAmount(tAmt)], { bold: true, fill: soft });
   y += 6;
-  doc.setFontSize(9.5);
-  kv("Amount in Words:", `Rupees ${amountInWords(tAmt)} Only`, L, y);
-  y = Math.max(y + 24, 272);
-  doc.setFont("helvetica", "normal");
-  [["Vendor's Signature", L], ["Prepared by", 90], ["Approved by", R - 35]].forEach(([label, x]) => {
-    doc.line(x, y - 4, x + 35, y - 4);
-    doc.text(label, x, y);
+
+  if (y > 235) { doc.addPage(); doc.setDrawColor(...line); doc.rect(8, 8, 194, 281); y = 20; }
+
+  // Summary (left) and totals box (right)
+  const sumX = 120, sumW = R - sumX;
+  setText(9, "normal", [71, 85, 105]);
+  doc.text(`Days delivered: ${delivered.length} of ${rows.length}`, L, y + 4);
+  doc.text(`Total quantity: ${tQty} ${unit}`, L, y + 9);
+  doc.text(rates.length === 1 ? `Rate: Rs. ${fmtAmount(rates[0])} per ${unit}` : `Rates: Rs. ${rates.map(fmtAmount).join(", ")} per ${unit}`, L, y + 14);
+  doc.setDrawColor(...line); doc.setFillColor(...soft); doc.rect(sumX, y, sumW, 8, "FD");
+  setText(9, "normal"); doc.text("Sub Total", sumX + 3, y + 5.4); doc.text(fmtAmount(tAmt), R - 3, y + 5.4, { align: "right" });
+  doc.setFillColor(...dark); doc.rect(sumX, y + 8, sumW, 9, "F");
+  setText(10.5, "bold", [255, 255, 255]); doc.text("Total Amount", sumX + 3, y + 14); doc.text(`Rs. ${fmtAmount(tAmt)}`, R - 3, y + 14, { align: "right" });
+  y += 24;
+
+  // Amount in words
+  doc.setDrawColor(...line); doc.rect(L, y, W, 9);
+  setText(9, "bold"); doc.text("Amount in Words:", L + 3, y + 5.8);
+  const wx = L + 3 + doc.getTextWidth("Amount in Words:") + 2;
+  setText(9, "normal"); doc.text(doc.splitTextToSize(`Rupees ${amountInWords(tAmt)} Only`, R - wx - 3)[0], wx, y + 5.8);
+  y += 15;
+  setText(8, "normal", [100, 116, 139]);
+  doc.text("Received the above amount in full for the milk supplied during the period.", L, y);
+
+  // Signatures at the foot of the page
+  const sy = 276;
+  setText(9, "normal");
+  doc.setDrawColor(...line);
+  [["Vendor's Signature", L], ["Prepared by", MID - 22], ["Approved by", R - 44]].forEach(([label, x]) => {
+    doc.line(x, sy - 5, x + 44, sy - 5);
+    doc.text(label, x + 22, sy, { align: "center" });
   });
   return doc.output("blob");
 }
